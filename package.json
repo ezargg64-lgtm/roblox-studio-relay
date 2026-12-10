@@ -1,0 +1,20 @@
+{
+  "name": "roblox-studio-relay",
+  "version": "0.1.0",
+  "description": "Relay AI agent tasks to Roblox Studio's built-in MCP server (runs on the Studio PC). Direct mode now; MuseOS mode included as the planned main method.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezargg64-lgtm/roblox-studio-relay.git"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node relay.mjs",
+    "direct": "node direct.mjs",
+    "check": "node relay.mjs --check",
+    "test": "node --test"
+  }
+}
