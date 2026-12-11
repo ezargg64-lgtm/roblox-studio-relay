@@ -1,10 +1,11 @@
-# Cara MuseOS (utama, menyusul didokumentasikan penuh)
+# Cara MuseOS (cara utama)
 
-> Kodenya (`relay.mjs`) sudah termasuk di repo ini dan lolos tes mock,
-> tapi cara ini **belum terverifikasi di Roblox Studio asli** dan
-> dokumentasi penuhnya menyusul. Untuk cara yang tersedia sekarang,
-> lihat direct mode di [README-direct.md](README-direct.md) dan
-> perbandingan semua cara di [README.md](README.md).
+> Ini cara utama Ahmad + Muse. Kodenya (`relay.mjs`) sudah termasuk di
+> repo ini dan lolos tes mock, tapi **belum terverifikasi di Roblox
+> Studio asli** — langkah penentunya `node relay.mjs --check` di PC
+> dengan Studio terbuka. Perbandingan semua cara ada di
+> [README.md](README.md); alternatif direct mode di
+> [README-direct.md](README-direct.md).
 
 Relay ini jalan di PC yang sama dengan Roblox Studio. Dia mengambil task dari
 MuseOS, menjalankannya ke MCP server bawaan Roblox Studio, lalu mengirim
@@ -13,9 +14,9 @@ setelah kamu approve — mengubah place yang sedang terbuka di Studio kamu.
 
 Tanpa dependency. Node ≥ 18 saja.
 
-Untuk Ahmad + Muse, ini **cara utama yang direncanakan**: tidak perlu
-tunnel publik, token hanya keluar dari PC (polling), dan setiap aksi write
-menunggu approval owner di dashboard.
+Untuk Ahmad + Muse, ini **cara utamanya**: tidak perlu tunnel publik,
+token hanya keluar dari PC (polling), dan setiap aksi write menunggu
+approval owner di dashboard.
 
 ## Prasyarat
 

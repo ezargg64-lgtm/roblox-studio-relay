@@ -1,7 +1,7 @@
 # Mode Direct: Muse → Roblox Studio (tanpa MuseOS)
 
-> Ini cara yang tersedia sekarang. Cara utama yang direncanakan untuk
-> Ahmad + Muse adalah **MuseOS relay** ([README-museos.md](README-museos.md)):
+> Ini cara alternatif. Cara utama Ahmad + Muse adalah
+> **MuseOS relay** ([README-museos.md](README-museos.md)):
 > tanpa tunnel publik dan approval write tool di dashboard MuseOS.
 > Lihat [README.md](README.md) untuk perbandingan semua cara.
 

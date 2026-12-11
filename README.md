@@ -11,18 +11,17 @@ langsung connect. Repo ini menyediakan jembatannya, dengan beberapa cara.
 
 | Cara | Status | Kapan dipakai | Approval write tool |
 | --- | --- | --- | --- |
-| **1. Direct mode** ([README-direct.md](README-direct.md)) | Tersedia sekarang | Agent/connector connect langsung ke endpoint HTTPS relay lewat tunnel (Cloudflare Tunnel / ngrok) | Write mati secara default; dinyalakan manual di PC |
-| 2. MCP client lokal (Quick connect) | Bawaan Studio | Agent yang jalan di PC yang sama dengan Studio (Codex/Claude/Cursor/dll.) via **Assistant → … → Manage MCP Servers → Quick connect** | Tergantung client-nya |
-| 3. Rojo + Git | Di luar repo ini | Edit script sebagai file di repo, sync ke Studio; tanpa akses live ke place | Review commit/PR |
-| **4. MuseOS relay** ([README-museos.md](README-museos.md)) | Kode sudah termasuk, dokumentasi penuh menyusul | Muse di cloud mengendalikan Studio lewat task [MuseOS](https://github.com/ezargg64-lgtm/museos), tanpa tunnel publik | Di dashboard MuseOS, per task |
+| **1. MuseOS relay — cara utama** ([README-museos.md](README-museos.md)) | Kode + dokumentasi tersedia; belum terverifikasi di Studio asli | Muse di cloud mengendalikan Studio lewat task [MuseOS](https://github.com/ezargg64-lgtm/museos), tanpa tunnel publik | Di dashboard MuseOS, per task |
+| 2. Direct mode ([README-direct.md](README-direct.md)) | Tersedia sekarang | Agent/connector connect langsung ke endpoint HTTPS relay lewat tunnel (Cloudflare Tunnel / ngrok) | Write mati secara default; dinyalakan manual di PC |
+| 3. MCP client lokal (Quick connect) | Bawaan Studio | Agent yang jalan di PC yang sama dengan Studio (Codex/Claude/Cursor/dll.) via **Assistant → … → Manage MCP Servers → Quick connect** | Tergantung client-nya |
+| 4. Rojo + Git | Di luar repo ini | Edit script sebagai file di repo, sync ke Studio; tanpa akses live ke place | Review commit/PR |
 
-Untuk Ahmad + Muse, **cara utama yang direncanakan adalah MuseOS relay**
-(cara 4): tidak perlu tunnel publik, koneksi hanya keluar dari PC
-(polling), dan setiap aksi write menunggu approval owner di dashboard.
-Kodenya (`relay.mjs`) sudah ada di repo ini; dokumentasi penuhnya menyusul
-setelah terverifikasi di Studio asli.
+Untuk Ahmad + Muse, **cara utamanya adalah MuseOS relay** (cara 1):
+tidak perlu tunnel publik, koneksi hanya keluar dari PC (polling), dan
+setiap aksi write menunggu approval owner di dashboard. Cara lain di atas
+tetap disediakan sebagai alternatif.
 
-## Mulai cepat (direct mode)
+## Mulai cepat (cara utama: MuseOS)
 
 1. **Node.js 18+** terinstall di PC (`node --version`).
 2. **Roblox Studio** versi terbaru; nyalakan MCP server-nya:
@@ -36,8 +35,10 @@ setelah terverifikasi di Studio asli.
 
    Harusnya muncul daftar tool Studio MCP beserta klasifikasinya
    (`[read]` / `[approval]`). Pastikan Studio sedang terbuka.
-4. Ikuti [README-direct.md](README-direct.md) untuk direct mode, atau
-   [README-museos.md](README-museos.md) untuk cara MuseOS.
+4. Ikuti [README-museos.md](README-museos.md) untuk cara utama (MuseOS):
+   buat agent `roblox-studio` di dashboard, isi token ke `.env`, lalu
+   jalankan `start-relay.bat`. Alternatifnya ada di
+   [README-direct.md](README-direct.md).
 
 Di Windows ada launcher `start-direct.bat` dan `start-relay.bat`
 (double-click).
