@@ -9,14 +9,16 @@
 
 Relay ini jalan di PC yang sama dengan Roblox Studio. Dia mengambil task dari
 MuseOS, menjalankannya ke MCP server bawaan Roblox Studio, lalu mengirim
-hasilnya balik ke MuseOS. Jadi Muse (head agent di MuseOS) bisa membaca dan —
-setelah kamu approve — mengubah place yang sedang terbuka di Studio kamu.
+hasilnya balik ke MuseOS. Jadi Muse (head agent di MuseOS) bisa membaca,
+melihat viewport Studio lewat `screen_capture`, dan mengubah place yang
+sedang terbuka di Studio kamu.
 
 Tanpa dependency. Node ≥ 18 saja.
 
 Untuk Ahmad + Muse, ini **cara utamanya**: tidak perlu tunnel publik,
-token hanya keluar dari PC (polling), dan setiap aksi write menunggu
-approval owner di dashboard.
+token hanya keluar dari PC (polling). Sejak 15 Desember 2026 Ahmad
+mengizinkan mode tanpa approval untuk tool tulis di place-nya; lihat
+bagian Keamanan untuk cakupan dan cara mematikannya.
 
 ## Prasyarat
 
@@ -89,7 +91,8 @@ Batch (maksimal 20 langkah, dijalankan berurutan):
 ]}
 ```
 
-Tool yang mengubah place akan meminta approval dulu di MuseOS. Contoh:
+Tool yang mengubah place meminta approval dulu di MuseOS, kecuali mode
+tanpa approval menyala di `.env`. Contoh:
 
 ```json
 {"type":"roblox_mcp","tool":"execute_luau","arguments":{"studio_id":"<id>","code":"print('halo dari MuseOS')"}}
@@ -103,21 +106,49 @@ akan di-fail dengan pesan error yang jelas — relay tidak crash.
 - **Allowlist saja.** Tool di luar daftar ditolak.
 - **Read tools** (`list_roblox_studios`, `search_game_tree`,
   `inspect_instance`, `script_search`, `script_grep`, `script_read`,
-  `get_studio_state`, `get_console_output`, `search_asset`, `list_skills`)
-  langsung jalan.
-- **Write/risky tools** (`execute_luau`, `multi_edit`, `insert_asset`,
-  `generate_*`, `start_stop_play`, input keyboard/mouse,
-  `character_navigation`, `save_place`, `subagent`, `open_cloud_invoke`,
-  `create_skill`, dan `screen_capture` demi privasi) **wajib approval** di
-  MuseOS sebelum jalan. Batch cukup satu approval untuk semua langkah.
-- `ALLOW_WRITE_WITHOUT_APPROVAL=true` di `.env` mematikan approval.
-  Jangan pakai kecuali kamu benar-benar paham risikonya: siapa pun yang bisa
-  membuat task untuk agent ini bisa menjalankan Luau di Studio kamu.
-- Token tidak pernah di-log. String yang mirip token/secret di hasil tool
-  dan error di-redact sebelum dikirim ke MuseOS, dan hasil dipotong
-  maksimal ±9000 karakter.
-- Simpan/copy place penting sebelum memberi approval untuk perubahan besar.
-  MCP client punya akses write ke place yang terbuka.
+  `get_studio_state`, `get_console_output`, `search_asset`, `list_skills`,
+  `screen_capture`) langsung jalan tanpa approval.
+- **Melihat layar:** `screen_capture` menangkap tampilan Studio, bukan
+  seluruh desktop. Gambar tidak dipotong: relay mengirimnya sebagai
+  potongan `ROBLOX_IMAGE_CHUNK v1` (8.000 karakter base64 per event
+  progress, lengkap dengan sha256), karena MuseOS membatasi hasil task dan
+  pesan progress 10.000 karakter. Head agent merakitnya lagi dari event
+  task, atau pakai `node tools/reassemble-image.mjs <task.json> <folder>`.
+  Gambar di atas `MAX_IMAGE_BYTES` (default 1 MiB) ditolak dengan pesan
+  jelas, tidak pernah dipotong diam-diam. Matikan kemampuan melihat dengan
+  `ALLOW_SCREEN_CAPTURE=false` lalu restart relay; relay tetap jalan.
+- **Mode tanpa approval** (`ALLOW_WRITE_WITHOUT_APPROVAL=true`, izin owner
+  15 Desember 2026): `execute_luau`, `multi_edit`, `insert_asset`,
+  `generate_mesh`, `generate_material`, `generate_procedural_model`,
+  `start_stop_play`, dan `save_place` jalan tanpa approval. Input
+  keyboard/mouse/`character_navigation` bebas hanya di dalam sesi Play
+  (ada `start_stop_play` sebelumnya di batch yang sama, atau sudah pernah
+  jalan di proses relay ini). `open_cloud_invoke`, `create_skill`, dan
+  `subagent` **selalu** wajib approval karena menyentuh layanan di luar
+  place atau mengubah perilaku agent.
+- Setiap tool tulis yang jalan tanpa approval tercatat di log relay dengan
+  waktu ISO, id task, nama tool, dan ringkasan argumen teredaksi. Log ini
+  bukti sesudah kejadian, bukan pencegahan.
+- **Peringatan:** dengan mode tanpa approval menyala, token agent adalah
+  satu-satunya pagar. Siapa pun yang bisa membuat task MuseOS untuk agent
+  `roblox-studio` bisa mengubah place yang terbuka tanpa kamu tahu.
+  Jangan bagikan token. Bila bocor, regenerate token agent di dashboard
+  MuseOS; token lama langsung tercabut, lalu isi token baru ke `.env`.
+- **Matikan cepat:** ubah `ALLOW_WRITE_WITHOUT_APPROVAL=false` di `.env`
+  dan restart relay. Approval penuh kembali untuk semua tool tulis.
+- **Simpan otomatis sebelum batch tulis:** di mode tanpa approval, relay
+  menjalankan `save_place` dulu sebelum batch yang mengubah place, kecuali
+  batch sudah memuat `save_place` atau `AUTO_SAVE_BEFORE_WRITE=false`.
+  Batas jujurnya: `save_place` menyimpan keadaan place saat itu, bukan
+  membuat salinan terpisah, dan simpan berikutnya menimpanya. Untuk
+  perubahan besar tetap buat salinan place manual dulu. Bila simpan
+  otomatis gagal, batch tidak dijalankan.
+- Token tidak pernah di-log. String mirip secret di hasil teks dan error
+  di-redact; potongan gambar base64 memang dikirim utuh apa adanya.
+- Jalan otomatis saat login Windows: double-click
+  `install-autostart.bat` sekali (membuat scheduled task
+  "MuseOS Roblox Relay"). Hapus dengan `uninstall-autostart.bat`.
+  Studio tetap harus dibuka manual dan MCP-nya dinyalakan.
 
 ## Konfigurasi (.env)
 
@@ -130,7 +161,10 @@ akan di-fail dengan pesan error yang jelas — relay tidak crash.
 | `POLL_MS` | `5000` | Interval polling task |
 | `APPROVAL_TIMEOUT_MS` | `600000` | Batas menunggu approval |
 | `TOOL_TIMEOUT_MS` | `120000` | Timeout per tool call; MCP server di-restart saat timeout |
-| `ALLOW_WRITE_WITHOUT_APPROVAL` | `false` | Lihat bagian Keamanan |
+| `ALLOW_WRITE_WITHOUT_APPROVAL` | `false` di kode, `true` di `.env.example` paket Ahmad | Mode tanpa approval, lihat Keamanan |
+| `ALLOW_SCREEN_CAPTURE` | `true` | `false` mematikan `screen_capture` |
+| `AUTO_SAVE_BEFORE_WRITE` | `true` | Simpan otomatis sebelum batch tulis di mode tanpa approval |
+| `MAX_IMAGE_BYTES` | `1048576` | Batas gambar `screen_capture`, byte terdekode |
 
 ## Troubleshooting
 
@@ -146,8 +180,11 @@ akan di-fail dengan pesan error yang jelas — relay tidak crash.
   Token salah/kedaluwarsa. Regenerate token agent di dashboard dan update
   `.env`. Ingat: regenerate mencabut token lama.
 - **Task write tidak jalan-jalan**
-  Dia menunggu approval. Cek halaman Approvals di dashboard MuseOS dan
-  approve/reject. Default timeout 10 menit.
+  Dia menunggu approval, atau simpan otomatis gagal. Cek halaman Approvals
+  di dashboard dan log relay. Default timeout approval 10 menit.
+- **`screen_capture` ditolak**
+  `ALLOW_SCREEN_CAPTURE=false` di `.env`, atau gambar melebihi
+  `MAX_IMAGE_BYTES`. Pesan errornya menyebut yang mana.
 - **Studio MCP crash / hang**
   Relay otomatis me-restart proses MCP pada panggilan berikutnya. Task yang
   sedang jalan akan di-fail dengan pesan errornya.

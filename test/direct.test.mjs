@@ -22,7 +22,7 @@ test("direct: health, auth, read-only list/call, write denied", async () => {
     assert.equal((await fetch(base+"/health")).status,200);
     assert.equal((await rpc(base,"tools/list",{},"wrong")).status,401);
     const list=await rpc(base,"tools/list",{});
-    assert.deepEqual(list.body.result.tools.map(t=>t.name),["list_roblox_studios","search_game_tree"]);
+    assert.deepEqual(list.body.result.tools.map(t=>t.name),["list_roblox_studios","search_game_tree","screen_capture"]);
     const call=await rpc(base,"tools/call",{name:"list_roblox_studios",arguments:{}});
     assert.match(call.body.result.content[0].text,/mock result/);
     const write=await rpc(base,"tools/call",{name:"execute_luau",arguments:{code:"print(1)"}});

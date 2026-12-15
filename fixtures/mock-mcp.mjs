@@ -7,6 +7,11 @@ const TOOLS = [
   { name: "search_game_tree", description: "Search the game tree", inputSchema: { type: "object" } },
   { name: "execute_luau", description: "Run Luau code", inputSchema: { type: "object" } },
   { name: "screen_capture", description: "Capture the Studio viewport", inputSchema: { type: "object" } },
+  { name: "save_place", description: "Save the place", inputSchema: { type: "object" } },
+  { name: "open_cloud_invoke", description: "Open Cloud call", inputSchema: { type: "object" } },
+  { name: "create_skill", description: "Create a skill", inputSchema: { type: "object" } },
+  { name: "start_stop_play", description: "Start or stop play", inputSchema: { type: "object" } },
+  { name: "user_keyboard_input", description: "Keyboard input", inputSchema: { type: "object" } },
 ];
 
 const send = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`);
@@ -45,6 +50,23 @@ rl.on("line", (line) => {
         jsonrpc: "2.0",
         id: msg.id,
         result: { isError: true, content: [{ type: "text", text: `unknown tool ${name}` }] },
+      });
+      return;
+    }
+    if (name === "screen_capture") {
+      // Deterministic 20000-byte payload: base64 is ~26668 chars, so the
+      // relay must split it into several ROBLOX_IMAGE_CHUNK events.
+      const bytes = Buffer.alloc(20000);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          content: [
+            { type: "text", text: "mock capture" },
+            { type: "image", mimeType: "image/png", data: bytes.toString("base64") },
+          ],
+        },
       });
       return;
     }

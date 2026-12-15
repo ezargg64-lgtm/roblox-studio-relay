@@ -1,6 +1,6 @@
 {
   "name": "roblox-studio-relay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Relay AI agent tasks to Roblox Studio's built-in MCP server (runs on the Studio PC). Direct mode now; MuseOS mode included as the planned main method.",
   "type": "module",
   "license": "Apache-2.0",

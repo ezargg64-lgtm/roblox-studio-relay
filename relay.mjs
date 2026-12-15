@@ -4,18 +4,23 @@
 // Runs on the same PC as Roblox Studio. It claims MuseOS tasks whose
 // instructions are JSON describing one Studio MCP tool call (or a batch),
 // executes them against Studio's built-in MCP server over stdio, and reports
-// the result back to MuseOS. Write/risky tools require a MuseOS approval
-// first unless ALLOW_WRITE_WITHOUT_APPROVAL=true.
+// the result back to MuseOS. Write tools require a MuseOS approval first
+// unless ALLOW_WRITE_WITHOUT_APPROVAL=true (owner-authorized no-approval
+// mode; open_cloud_invoke, create_skill and subagent always need approval).
+// screen_capture is a read tool unless ALLOW_SCREEN_CAPTURE=false; images
+// are sent to MuseOS in ROBLOX_IMAGE_CHUNK progress events because MuseOS
+// caps task results and progress messages at 10000 chars.
 //
 // Zero dependencies. Node >= 18 (global fetch).
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { hostname, platform } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 // ---------------------------------------------------------------------------
@@ -33,10 +38,13 @@ export const READ_TOOLS = new Set([
   "get_console_output",
   "search_asset",
   "list_skills",
+  // Owner-authorized 2026-12-15: Muse may look at the Studio viewport
+  // without per-call approval. Set ALLOW_SCREEN_CAPTURE=false in .env to
+  // switch this off without stopping the relay.
+  "screen_capture",
 ]);
 
-// Write / risky tools. screen_capture is read-only technically, but it can
-// leak whatever is on screen, so it goes through approval for privacy.
+// Write / risky tools.
 export const APPROVAL_TOOLS = new Set([
   "execute_luau",
   "multi_edit",
@@ -48,11 +56,51 @@ export const APPROVAL_TOOLS = new Set([
   "user_keyboard_input",
   "user_mouse_input",
   "character_navigation",
-  "screen_capture",
   "save_place",
   "subagent",
   "open_cloud_invoke",
   "create_skill",
+]);
+
+// Tools allowed to run without approval when the owner enables
+// ALLOW_WRITE_WITHOUT_APPROVAL=true.
+export const WRITE_WITHOUT_APPROVAL_TOOLS = new Set([
+  "execute_luau",
+  "multi_edit",
+  "insert_asset",
+  "generate_mesh",
+  "generate_material",
+  "generate_procedural_model",
+  "start_stop_play",
+  "save_place",
+]);
+
+// Never free, even in no-approval mode: these reach outside the open place
+// (Open Cloud) or change agent behaviour (skills, subagents).
+export const ALWAYS_APPROVAL_TOOLS = new Set([
+  "open_cloud_invoke",
+  "create_skill",
+  "subagent",
+]);
+
+// Input tools are free in no-approval mode only inside a Play session:
+// either an earlier start_stop_play step in the same batch, or a
+// start_stop_play already run by this relay process.
+export const PLAY_INPUT_TOOLS = new Set([
+  "user_keyboard_input",
+  "user_mouse_input",
+  "character_navigation",
+]);
+
+// Mutating tools that trigger an automatic save_place first (no-approval
+// mode only, unless AUTO_SAVE_BEFORE_WRITE=false).
+export const MUTATING_TOOLS = new Set([
+  "execute_luau",
+  "multi_edit",
+  "insert_asset",
+  "generate_mesh",
+  "generate_material",
+  "generate_procedural_model",
 ]);
 
 /** Returns "read" | "approval" | "denied". */
@@ -187,6 +235,9 @@ export function loadConfig(env = process.env) {
     approvalPollMs: intFromEnv(env, "APPROVAL_POLL_MS", 3000),
     toolTimeoutMs: intFromEnv(env, "TOOL_TIMEOUT_MS", 120 * 1000),
     allowWriteWithoutApproval: /^true$/i.test(env.ALLOW_WRITE_WITHOUT_APPROVAL || ""),
+    allowScreenCapture: !/^false$/i.test(env.ALLOW_SCREEN_CAPTURE || ""),
+    autoSaveBeforeWrite: !/^false$/i.test(env.AUTO_SAVE_BEFORE_WRITE || ""),
+    maxImageBytes: intFromEnv(env, "MAX_IMAGE_BYTES", 1024 * 1024),
     machineLabel: env.MACHINE_LABEL || hostname(),
   };
 }
@@ -494,6 +545,15 @@ export class MuseOSClient {
     });
   }
 
+  // Image chunks must not be redacted or truncated: base64 is the payload.
+  // Caller guarantees length <= 9500 (MuseOS caps progress at 10000 chars).
+  progressRaw(taskId, message) {
+    if (message.length > 9500) {
+      throw new Error(`progressRaw message too long: ${message.length} chars (max 9500)`);
+    }
+    return this.#call("POST", `/api/agent/tasks/${taskId}/progress`, { message });
+  }
+
   complete(taskId, result) {
     return this.#call("POST", `/api/agent/tasks/${taskId}/complete`, {
       result: safeText(result, 9000),
@@ -523,13 +583,45 @@ export class MuseOSClient {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function formatToolResult(tool, result) {
+export const IMAGE_CHUNK_CHARS = 8000;
+const IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+/**
+ * Splits an MCP tool result into text plus validated images.
+ * Images over maxImageBytes decoded are rejected with a clear note in the
+ * text instead of being silently dropped or truncated.
+ */
+export function formatToolResult(tool, result, maxImageBytes = 1024 * 1024) {
   const parts = [];
+  const images = [];
   if (Array.isArray(result?.content)) {
     for (const item of result.content) {
-      if (item?.type === "text" && typeof item.text === "string") parts.push(item.text);
-      else if (item?.type === "image") parts.push("[image content omitted]");
-      else parts.push(JSON.stringify(item));
+      if (item?.type === "text" && typeof item.text === "string") {
+        parts.push(item.text);
+      } else if (item?.type === "image" && typeof item.data === "string") {
+        const mimeType = IMAGE_MIME_TYPES.has(item.mimeType) ? item.mimeType : "image/png";
+        const data = item.data.replace(/\s+/g, "");
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+          parts.push("[image rejected: data is not valid base64]");
+          continue;
+        }
+        const bytes = Buffer.from(data, "base64");
+        if (bytes.length > maxImageBytes) {
+          parts.push(
+            `[image rejected: ${bytes.length} bytes exceeds MAX_IMAGE_BYTES=${maxImageBytes}; ` +
+              `raise MAX_IMAGE_BYTES in .env or capture at a smaller size]`,
+          );
+          continue;
+        }
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        images.push({ mimeType, data, bytes: bytes.length, sha256 });
+        parts.push(
+          `[image ${images.length}: ${mimeType}, ${bytes.length} bytes, sha256=${sha256}, ` +
+            `sent as ROBLOX_IMAGE_CHUNK progress events]`,
+        );
+      } else {
+        parts.push(JSON.stringify(item));
+      }
     }
   }
   if (result?.structuredContent !== undefined) {
@@ -537,7 +629,47 @@ function formatToolResult(tool, result) {
   }
   if (parts.length === 0) parts.push(JSON.stringify(result ?? null));
   const body = parts.join("\n");
-  return result?.isError ? `[tool error] ${tool}:\n${body}` : `${tool}:\n${body}`;
+  const text = result?.isError ? `[tool error] ${tool}:\n${body}` : `${tool}:\n${body}`;
+  return { text, images };
+}
+
+/** Chunk messages that carry one image through MuseOS progress events. */
+export function imageChunkMessages({ taskId, stepIndex, imageIndex, image }) {
+  const total = Math.max(1, Math.ceil(image.data.length / IMAGE_CHUNK_CHARS));
+  const messages = [];
+  for (let part = 0; part < total; part++) {
+    const slice = image.data.slice(part * IMAGE_CHUNK_CHARS, (part + 1) * IMAGE_CHUNK_CHARS);
+    messages.push(
+      `ROBLOX_IMAGE_CHUNK v1 task=${taskId} step=${stepIndex + 1} image=${imageIndex + 1} ` +
+        `part=${part + 1}/${total} mime=${image.mimeType} bytes=${image.bytes} sha256=${image.sha256}\n${slice}`,
+    );
+  }
+  return messages;
+}
+
+function summarizeArgs(args) {
+  return safeText(JSON.stringify(args ?? {}), 300);
+}
+
+/**
+ * Which steps still need an owner approval under the current config.
+ * playSessionActive: a start_stop_play already ran in this relay process.
+ */
+export function stepsNeedingApproval(steps, config, playSessionActive = false) {
+  let play = playSessionActive;
+  const needing = [];
+  for (const step of steps) {
+    if (classifyTool(step.tool) === "approval") {
+      const free =
+        config.allowWriteWithoutApproval &&
+        !ALWAYS_APPROVAL_TOOLS.has(step.tool) &&
+        (WRITE_WITHOUT_APPROVAL_TOOLS.has(step.tool) ||
+          (PLAY_INPUT_TOOLS.has(step.tool) && play));
+      if (!free) needing.push(step);
+    }
+    if (step.tool === "start_stop_play") play = true;
+  }
+  return needing;
 }
 
 async function waitForApproval({ museos, task, steps, config, log }) {
@@ -577,7 +709,7 @@ async function waitForApproval({ museos, task, steps, config, log }) {
  * Executes one claimed task end to end. Never throws: failures are reported
  * to MuseOS via /fail (best effort) so one bad task cannot kill the loop.
  */
-export async function executeTask({ task, museos, mcp, config, log = console }) {
+export async function executeTask({ task, museos, mcp, config, log = console, state = {} }) {
   try {
     const { steps } = parseTaskInstructions(task.instructions);
 
@@ -589,22 +721,75 @@ export async function executeTask({ task, museos, mcp, config, log = console }) 
             `Approval tools: ${[...APPROVAL_TOOLS].join(", ")}.`,
         );
       }
+      if (step.tool === "screen_capture" && config.allowScreenCapture === false) {
+        throw new Error(
+          "screen_capture is switched off on this PC (ALLOW_SCREEN_CAPTURE=false in .env).",
+        );
+      }
     }
 
-    const needsApproval = steps.some((s) => classifyTool(s.tool) === "approval");
-    if (needsApproval && !config.allowWriteWithoutApproval) {
+    const needing = stepsNeedingApproval(steps, config, state.playSessionActive === true);
+    if (needing.length > 0) {
       await museos
-        .progress(task.id, `Menunggu approval untuk tool: ${steps.map((s) => s.tool).join(", ")}`)
+        .progress(task.id, `Menunggu approval untuk tool: ${needing.map((s) => s.tool).join(", ")}`)
         .catch(() => {});
-      await waitForApproval({ museos, task, steps, config, log });
+      await waitForApproval({ museos, task, steps: needing, config, log });
       await museos.progress(task.id, "Approval diberikan, menjalankan tool…").catch(() => {});
+    }
+
+    // Automatic save before mutating in no-approval mode. save_place stores
+    // the current place state; it is not a separate copy, and a later save
+    // overwrites it. That limit is documented in README-museos.md.
+    const firstMutating = steps.find((s) => MUTATING_TOOLS.has(s.tool));
+    if (
+      config.allowWriteWithoutApproval &&
+      config.autoSaveBeforeWrite !== false &&
+      firstMutating &&
+      !steps.some((s) => s.tool === "save_place")
+    ) {
+      const saveArgs = firstMutating.arguments?.studio_id
+        ? { studio_id: firstMutating.arguments.studio_id }
+        : {};
+      log.log(
+        `[relay] ${new Date().toISOString()} task ${task.id} auto save_place before write batch`,
+      );
+      const saveResult = await mcp.callTool("save_place", saveArgs);
+      if (saveResult?.isError) {
+        throw new Error(
+          "Auto save_place before write batch failed, batch not run. " +
+            "Fix saving in Studio or set AUTO_SAVE_BEFORE_WRITE=false in .env. " +
+            safeText(formatToolResult("save_place", saveResult).text, 1000),
+        );
+      }
     }
 
     const outputs = [];
     for (const [index, step] of steps.entries()) {
-      log.log(`[relay] task ${task.id} step ${index + 1}/${steps.length}: ${step.tool}`);
+      const cls = classifyTool(step.tool);
+      if (cls === "approval" && config.allowWriteWithoutApproval && !needing.includes(step)) {
+        log.log(
+          `[relay] ${new Date().toISOString()} task ${task.id} step ${index + 1}/${steps.length} ` +
+            `tool ${step.tool} ran WITHOUT approval args=${summarizeArgs(step.arguments)}`,
+        );
+      } else {
+        log.log(`[relay] task ${task.id} step ${index + 1}/${steps.length}: ${step.tool}`);
+      }
       const result = await mcp.callTool(step.tool, step.arguments);
-      outputs.push(formatToolResult(step.tool, result));
+      const { text, images } = formatToolResult(step.tool, result, config.maxImageBytes);
+      outputs.push(text);
+      for (const [imageIndex, image] of images.entries()) {
+        const chunks = imageChunkMessages({ taskId: task.id, stepIndex: index, imageIndex, image });
+        for (const chunk of chunks) {
+          await museos.progressRaw(task.id, chunk);
+        }
+        log.log(
+          `[relay] task ${task.id} image ${imageIndex + 1}: ${image.mimeType} ${image.bytes} bytes ` +
+            `sha256=${image.sha256} sent in ${chunks.length} chunk(s)`,
+        );
+      }
+      if (step.tool === "start_stop_play" && !result?.isError) {
+        state.playSessionActive = true;
+      }
       if (result?.isError) {
         throw new Error(safeText(outputs.join("\n\n"), 9000));
       }
@@ -638,6 +823,11 @@ export async function runCheck(config, log = console) {
     for (const tool of tools) {
       log.log(`  - ${tool.name} [${classifyTool(tool.name)}]`);
     }
+    log.log(
+      `Mode: screen_capture ${config.allowScreenCapture === false ? "OFF (ALLOW_SCREEN_CAPTURE=false)" : "read, no approval"}; ` +
+        `write without approval ${config.allowWriteWithoutApproval ? "ON" : "OFF"}; ` +
+        `always approval: ${[...ALWAYS_APPROVAL_TOOLS].join(", ")}`,
+    );
     return tools;
   } finally {
     mcp.close();
@@ -658,6 +848,7 @@ export async function runRelay(config, { once = false, log = console, signal } =
     log,
   });
 
+  const state = { playSessionActive: false };
   let busy = false;
   let stopped = false;
   const stop = () => {
@@ -679,7 +870,10 @@ export async function runRelay(config, { once = false, log = console, signal } =
 
   log.log(
     `[relay] connected to MuseOS at ${config.museosUrl}; polling every ${config.pollMs}ms` +
-      (config.allowWriteWithoutApproval ? " (WARNING: write tools run WITHOUT approval)" : ""),
+      (config.allowWriteWithoutApproval
+        ? " (WARNING: write tools run WITHOUT approval; open_cloud_invoke/create_skill/subagent still need approval)"
+        : "") +
+      (config.allowScreenCapture === false ? " (screen_capture OFF)" : " (screen_capture read)"),
   );
 
   let backoffMs = config.pollMs;
@@ -708,7 +902,7 @@ export async function runRelay(config, { once = false, log = console, signal } =
 
       busy = true;
       try {
-        await executeTask({ task, museos, mcp, config, log });
+        await executeTask({ task, museos, mcp, config, log, state });
       } finally {
         busy = false;
       }

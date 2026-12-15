@@ -6,12 +6,18 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { createHash } from "node:crypto";
+
 import {
   classifyTool,
+  formatToolResult,
+  imageChunkMessages,
+  loadConfig,
   parseEnv,
   parseTaskInstructions,
   redact,
   runRelay,
+  stepsNeedingApproval,
   truncate,
 } from "../relay.mjs";
 
@@ -26,8 +32,10 @@ test("classifyTool: read / approval / denied", () => {
   assert.equal(classifyTool("script_read"), "read");
   assert.equal(classifyTool("execute_luau"), "approval");
   assert.equal(classifyTool("save_place"), "approval");
-  // Privacy: screenshots need approval even though they don't write.
-  assert.equal(classifyTool("screen_capture"), "approval");
+  // Owner-authorized 2026-12-15: screenshots are read, no approval.
+  assert.equal(classifyTool("screen_capture"), "read");
+  assert.equal(classifyTool("open_cloud_invoke"), "approval");
+  assert.equal(classifyTool("create_skill"), "approval");
   assert.equal(classifyTool("delete_everything"), "denied");
   assert.equal(classifyTool(""), "denied");
 });
@@ -110,15 +118,17 @@ test("--check against mock MCP lists tools without a MuseOS token", async () => 
     },
     timeout: 15000,
   });
-  assert.match(stdout, /Studio MCP OK — 4 tool\(s\)/);
+  assert.match(stdout, /Studio MCP OK — 9 tool\(s\)/);
   assert.match(stdout, /list_roblox_studios \[read\]/);
   assert.match(stdout, /execute_luau \[approval\]/);
+  assert.match(stdout, /screen_capture \[read\]/);
+  assert.match(stdout, /Mode: screen_capture read, no approval/);
 });
 
 // --- End-to-end: mock MuseOS HTTP server + mock Studio MCP ----------------
 
 function startMockMuseOS(tasks) {
-  const state = { queue: [...tasks], completed: new Map(), failed: new Map(), approvals: [] };
+  const state = { queue: [...tasks], completed: new Map(), failed: new Map(), approvals: [], progress: [] };
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -139,6 +149,7 @@ function startMockMuseOS(tasks) {
     }
     let m = url.match(/^\/api\/agent\/tasks\/([^/]+)\/(progress|complete|fail)$/);
     if (m) {
+      if (m[2] === "progress") state.progress.push({ taskId: m[1], message: body.message });
       if (m[2] === "complete") state.completed.set(m[1], body.result);
       if (m[2] === "fail") state.failed.set(m[1], body.error);
       return json({ ok: true });
@@ -193,6 +204,9 @@ test("e2e: read task completes, write task waits for approval, unknown tool fail
     approvalPollMs: 25,
     toolTimeoutMs: 5000,
     allowWriteWithoutApproval: false,
+    allowScreenCapture: true,
+    autoSaveBeforeWrite: true,
+    maxImageBytes: 1024 * 1024,
     machineLabel: "test-pc",
   };
   try {
@@ -210,4 +224,105 @@ test("e2e: read task completes, write task waits for approval, unknown tool fail
   assert.match(state.approvals[0].summary, /execute_luau/);
   assert.match(state.failed.get("task-unknown") ?? "", /not on the relay allowlist/);
   assert.equal(state.completed.has("task-unknown"), false);
+});
+
+
+test("loadConfig: screen capture on by default, switches parse", () => {
+  assert.equal(loadConfig({}).allowScreenCapture, true);
+  assert.equal(loadConfig({ ALLOW_SCREEN_CAPTURE: "false" }).allowScreenCapture, false);
+  assert.equal(loadConfig({ ALLOW_WRITE_WITHOUT_APPROVAL: "true" }).allowWriteWithoutApproval, true);
+  assert.equal(loadConfig({ AUTO_SAVE_BEFORE_WRITE: "false" }).autoSaveBeforeWrite, false);
+  assert.equal(loadConfig({ MAX_IMAGE_BYTES: "2048" }).maxImageBytes, 2048);
+});
+
+test("stepsNeedingApproval: no-approval mode scope and Play input rule", () => {
+  const on = { allowWriteWithoutApproval: true };
+  const off = { allowWriteWithoutApproval: false };
+  const step = (tool) => ({ tool, arguments: {} });
+  assert.deepEqual(stepsNeedingApproval([step("execute_luau")], on), []);
+  assert.equal(stepsNeedingApproval([step("execute_luau")], off).length, 1);
+  assert.equal(stepsNeedingApproval([step("open_cloud_invoke")], on).length, 1);
+  assert.equal(stepsNeedingApproval([step("create_skill")], on).length, 1);
+  assert.equal(stepsNeedingApproval([step("subagent")], on).length, 1);
+  // Input outside a Play session still needs approval.
+  assert.equal(stepsNeedingApproval([step("user_keyboard_input")], on).length, 1);
+  // Input after start_stop_play in the same batch is free.
+  assert.deepEqual(
+    stepsNeedingApproval([step("start_stop_play"), step("user_keyboard_input")], on),
+    [],
+  );
+  // Input free when a previous task already started Play in this process.
+  assert.deepEqual(stepsNeedingApproval([step("character_navigation")], on, true), []);
+});
+
+test("formatToolResult: image kept whole, oversize rejected clearly", () => {
+  const bytes = Buffer.alloc(20000, 7);
+  const result = {
+    content: [{ type: "image", mimeType: "image/png", data: bytes.toString("base64") }],
+  };
+  const { text, images } = formatToolResult("screen_capture", result, 1024 * 1024);
+  assert.equal(images.length, 1);
+  assert.equal(images[0].bytes, 20000);
+  assert.match(text, /sha256=/);
+  const chunks = imageChunkMessages({ taskId: "t1", stepIndex: 0, imageIndex: 0, image: images[0] });
+  assert.ok(chunks.length >= 4);
+  assert.ok(chunks.every((c) => c.length <= 9500));
+  const joined = chunks.map((c) => c.slice(c.indexOf("\n") + 1)).join("");
+  assert.equal(Buffer.from(joined, "base64").equals(bytes), true);
+  assert.equal(createHash("sha256").update(Buffer.from(joined, "base64")).digest("hex"), images[0].sha256);
+
+  const rejected = formatToolResult("screen_capture", result, 1000);
+  assert.equal(rejected.images.length, 0);
+  assert.match(rejected.text, /image rejected: 20000 bytes exceeds MAX_IMAGE_BYTES=1000/);
+});
+
+test("e2e: capture chunks, no-approval write logged, open_cloud still approval, capture off fails", async () => {
+  const tasks = [
+    { id: "task-capture", title: "capture", instructions: '{"type":"roblox_mcp","tool":"screen_capture","arguments":{"studio_id":"s1"}}' },
+    { id: "task-free-write", title: "luau", instructions: '{"type":"roblox_mcp","tool":"execute_luau","arguments":{"studio_id":"s1","code":"print(2)"}}' },
+    { id: "task-cloud", title: "cloud", instructions: '{"type":"roblox_mcp","tool":"open_cloud_invoke","arguments":{}}' },
+  ];
+  const { server, state, url } = await startMockMuseOS(tasks);
+  const logs = [];
+  const log = { log: (m) => logs.push(String(m)), error: (m) => logs.push(String(m)) };
+  const config = {
+    museosUrl: url, token: "test-token", studioCommand: process.execPath,
+    studioArgs: [MOCK_MCP], pollMs: 50, approvalTimeoutMs: 5000,
+    approvalPollMs: 25, toolTimeoutMs: 5000,
+    allowWriteWithoutApproval: true, allowScreenCapture: true,
+    autoSaveBeforeWrite: true, maxImageBytes: 1024 * 1024, machineLabel: "test-pc",
+  };
+  try {
+    for (let i = 0; i < tasks.length; i++) await runRelay(config, { once: true, log });
+  } finally {
+    server.close();
+    server.closeAllConnections?.();
+  }
+  // Capture: no approval, image arrives in chunks and reassembles exactly.
+  assert.match(state.completed.get("task-capture") ?? "", /\[image 1: image\/png, 20000 bytes/);
+  const chunks = state.progress.filter((p) => p.message.startsWith("ROBLOX_IMAGE_CHUNK"));
+  assert.ok(chunks.length >= 4, `expected >=4 chunks, got ${chunks.length}`);
+  const joined = chunks.map((c) => c.message.slice(c.message.indexOf("\n") + 1)).join("");
+  const bytes = Buffer.from(joined, "base64");
+  assert.equal(bytes.length, 20000);
+  for (let i = 0; i < bytes.length; i++) assert.equal(bytes[i], i % 251);
+  // Free write: completed, logged as WITHOUT approval, auto-save ran first.
+  assert.match(state.completed.get("task-free-write") ?? "", /mock result for execute_luau/);
+  assert.ok(logs.some((l) => l.includes("execute_luau ran WITHOUT approval")));
+  assert.ok(logs.some((l) => l.includes("auto save_place before write batch")));
+  // open_cloud_invoke still went through exactly one approval.
+  assert.equal(state.approvals.length, 1);
+  assert.match(state.approvals[0].summary, /open_cloud_invoke/);
+
+  // Screen capture switched off: task fails with a clear message.
+  const off = await startMockMuseOS([
+    { id: "task-off", title: "capture", instructions: '{"type":"roblox_mcp","tool":"screen_capture","arguments":{}}' },
+  ]);
+  try {
+    await runRelay({ ...config, museosUrl: off.url, allowScreenCapture: false }, { once: true, log: quiet });
+  } finally {
+    off.server.close();
+    off.server.closeAllConnections?.();
+  }
+  assert.match(off.state.failed.get("task-off") ?? "", /ALLOW_SCREEN_CAPTURE=false/);
 });
